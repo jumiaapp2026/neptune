@@ -13,8 +13,6 @@
       --muted: #94a3b8;
       --accent: #10b981;
       --accent-hover: #059669;
-      --danger: #ef4444;
-      --warn: #f59e0b;
     }
     * { box-sizing: border-box; }
     body {
@@ -49,6 +47,18 @@
     textarea { min-height: 110px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 14px;
+      font-size: 0.9rem;
+      color: var(--text);
+    }
+    .check-row input[type="checkbox"] {
+      width: auto;
+      margin: 0;
+    }
     button {
       background: var(--accent);
       color: #052e16;
@@ -119,13 +129,18 @@
         <div class="row">
           <div>
             <label for="description">Description</label>
-            <input id="description" type="text" placeholder="Order payment" />
+            <input id="description" type="text" placeholder="Leave blank for random description" />
           </div>
           <div>
             <label for="token">Access Token (if configured on Render)</label>
             <input id="token" type="password" placeholder="Optional" />
           </div>
         </div>
+
+        <label class="check-row">
+          <input id="randomizeDesc" type="checkbox" checked />
+          Randomize description on every request (overrides Description field)
+        </label>
 
         <button type="submit">Queue STK Pushes</button>
         <button type="button" class="secondary" id="clearBtn">Clear Pending Queue</button>
@@ -155,12 +170,17 @@
     const queueList = document.getElementById('queueList');
     const historyList = document.getElementById('historyList');
     const tokenInput = document.getElementById('token');
+    const randomizeDescInput = document.getElementById('randomizeDesc');
     const clearBtn = document.getElementById('clearBtn');
 
-    // Persist optional token in localStorage for convenience
+    let authRequired = false;
+    let authRejected = false;
+
     tokenInput.value = localStorage.getItem('bot_token') || '';
     tokenInput.addEventListener('change', () => {
       localStorage.setItem('bot_token', tokenInput.value.trim());
+      authRejected = false;
+      pollStatus();
     });
 
     function showMsg(text, isError = false) {
@@ -175,6 +195,15 @@
       return h;
     }
 
+    async function loadMeta() {
+      try {
+        const res = await fetch('/api/meta');
+        if (!res.ok) return;
+        const meta = await res.json();
+        authRequired = Boolean(meta.authRequired);
+      } catch (_) {}
+    }
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const rawPhones = document.getElementById('phones').value;
@@ -182,16 +211,21 @@
       const amount = Number(document.getElementById('amount').value);
       const reference = document.getElementById('reference').value.trim();
       const description = document.getElementById('description').value.trim();
+      const randomizeDescription = randomizeDescInput.checked;
 
       try {
         const res = await fetch('/api/queue', {
           method: 'POST',
           headers: getHeaders(),
-          body: JSON.stringify({ phones, amount, reference, description }),
+          body: JSON.stringify({ phones, amount, reference, description, randomizeDescription }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Request failed');
+        if (!res.ok) {
+          if (res.status === 401) authRejected = true;
+          throw new Error(data.error || 'Request failed');
+        }
 
+        authRejected = false;
         let msg = `Queued ${data.acceptedCount} number(s). Processing at 1 request every ${data.rateLimitMs / 1000}s.`;
         if (data.rejected?.length) {
           msg += ` Rejected ${data.rejected.length}: ${data.rejected.map((r) => r.input).join(', ')}`;
@@ -217,10 +251,17 @@
     });
 
     async function pollStatus() {
+      const token = tokenInput.value.trim();
+      if (authRequired && (!token || authRejected)) {
+        statusBar.innerHTML = '<span style="color:#fca5a5;">Enter a valid Access Token to view the live queue.</span>';
+        return;
+      }
+
       try {
         const res = await fetch('/api/status', { headers: getHeaders() });
         if (res.status === 401) {
-          statusBar.innerHTML = '<span style="color:#fca5a5;">Enter valid Access Token to view live queue.</span>';
+          authRejected = true;
+          statusBar.innerHTML = '<span style="color:#fca5a5;">Invalid Access Token. Update it to resume polling.</span>';
           return;
         }
         const data = await res.json();
@@ -234,21 +275,21 @@
         if (!data.queue.length) {
           queueList.innerHTML = '<div class="empty">No pending numbers.</div>';
         } else {
-          queueList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Reference</th><th>Status</th></tr></thead><tbody>${
-            data.queue.map((j) => `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.reference}</td><td><span class="badge badge-queued">${j.status}</span></td></tr>`).join('')
+          queueList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Reference</th><th>Description</th><th>Status</th></tr></thead><tbody>${
+            data.queue.map((j) => `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.reference}</td><td>${j.description}</td><td><span class="badge badge-queued">${j.status}</span></td></tr>`).join('')
           }</tbody></table>`;
         }
 
         if (!data.history.length) {
           historyList.innerHTML = '<div class="empty">No requests processed yet.</div>';
         } else {
-          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Status</th><th>Details</th></tr></thead><tbody>${
+          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Description</th><th>Status</th><th>Details</th></tr></thead><tbody>${
             data.history.map((j) => {
               const cls = j.status === 'sent' ? 'badge-sent' : 'badge-failed';
               const detail = j.status === 'sent'
                 ? (j.response?.paymentId ? `ID: ${j.response.paymentId}` : (j.response?.message || 'Sent'))
                 : (j.error || 'Failed');
-              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
+              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.description || '-'}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
             }).join('')
           }</tbody></table>`;
         }
@@ -257,7 +298,7 @@
       }
     }
 
-    pollStatus();
+    loadMeta().then(pollStatus);
     setInterval(pollStatus, 2000);
   </script>
 </body>
