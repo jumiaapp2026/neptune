@@ -108,7 +108,7 @@
 <body>
   <div class="container">
     <h1>STK Push Bot</h1>
-    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). All progress and errors stream to Render logs.</p>
+    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). References are auto-formatted to 12 characters.</p>
 
     <div class="card">
       <form id="stkForm">
@@ -121,8 +121,8 @@
             <input id="amount" type="number" min="1" step="1" placeholder="100" required />
           </div>
           <div>
-            <label for="reference">Reference</label>
-            <input id="reference" type="text" placeholder="INV-1001" required />
+            <label for="reference">Reference (optional, max 12 chars)</label>
+            <input id="reference" type="text" placeholder="Leave blank to auto-generate" />
           </div>
         </div>
 
@@ -283,13 +283,13 @@
         if (!data.history.length) {
           historyList.innerHTML = '<div class="empty">No requests processed yet.</div>';
         } else {
-          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Description</th><th>Status</th><th>Details</th></tr></thead><tbody>${
+          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Reference</th><th>Status</th><th>Details</th></tr></thead><tbody>${
             data.history.map((j) => {
               const cls = j.status === 'sent' ? 'badge-sent' : 'badge-failed';
               const detail = j.status === 'sent'
                 ? (j.response?.paymentId ? `ID: ${j.response.paymentId}` : (j.response?.message || 'Sent'))
                 : (j.error || 'Failed');
-              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.description || '-'}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
+              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.reference || '-'}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
             }).join('')
           }</tbody></table>`;
         }
