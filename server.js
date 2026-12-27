@@ -1,0 +1,286 @@
+require('dotenv').config();
+const express = require('express');
+const crypto = require('crypto');
+const axios = require('axios');
+const path = require('path');
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const PORT = Number(process.env.PORT) || 3000;
+const BASE_URL = (process.env.NEPTUNE_BASE_URL || 'https://api.neptunepay.co.ke').replace(/\/+$/, '');
+const PUBLIC_KEY = process.env.NEPTUNE_PUBLIC_KEY;
+const SECRET_KEY = process.env.NEPTUNE_SECRET_KEY;
+const BOT_ACCESS_TOKEN = process.env.BOT_ACCESS_TOKEN || '';
+const RATE_LIMIT_MS = Math.max(5000, Number(process.env.RATE_LIMIT_MS) || 5000);
+
+// Structured logger that flushes clearly to Render stdout/stderr logs
+function log(level, message, meta = {}) {
+  const entry = {
+    ts: new Date().toISOString(),
+    level,
+    message,
+    ...meta,
+  };
+  const line = JSON.stringify(entry);
+  if (level === 'ERROR') {
+    console.error(line);
+  } else {
+    console.log(line);
+  }
+}
+
+function normalizeKenyanPhone(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (/^254[17]\d{8}$/.test(digits)) return digits;
+  if (/^0[17]\d{8}$/.test(digits)) return '254' + digits.slice(1);
+  if (/^[17]\d{8}$/.test(digits)) return '254' + digits;
+  throw new Error(`Invalid Kenyan phone number: "${phone}"`);
+}
+
+function signPayload({ timestamp, nonce, rawBody, secretKey }) {
+  return crypto
+    .createHmac('sha256', secretKey)
+    .update(`${timestamp}.${nonce}.${rawBody}`)
+    .digest('hex');
+}
+
+async function sendStkPush({ attemptId, phone, amount, reference, description }) {
+  if (!PUBLIC_KEY || !SECRET_KEY) {
+    throw new Error('Missing NEPTUNE_PUBLIC_KEY or NEPTUNE_SECRET_KEY environment variables');
+  }
+
+  const normalizedPhone = normalizeKenyanPhone(phone);
+  const normalizedAmount = Number(amount);
+  if (!Number.isFinite(normalizedAmount) || normalizedAmount <= 0) {
+    throw new Error(`Invalid amount: ${amount}`);
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000).toString();
+  const nonce = crypto.randomUUID();
+  const body = {
+    phone: normalizedPhone,
+    amount: normalizedAmount,
+    reference: String(reference || 'STK-' + attemptId.slice(0, 8)),
+    description: String(description || 'Payment request'),
+  };
+
+  const rawBody = JSON.stringify(body);
+  const signature = signPayload({ timestamp, nonce, rawBody, secretKey: SECRET_KEY });
+
+  const { data } = await axios.post(`${BASE_URL}/api/v1/payments/stk-push`, rawBody, {
+    timeout: 15000,
+    headers: {
+      'Content-Type': 'application/json',
+      'x-public-key': PUBLIC_KEY,
+      'x-timestamp': timestamp,
+      'x-nonce': nonce,
+      'x-signature': signature,
+      'Idempotency-Key': `attempt-${attemptId}`,
+    },
+  });
+
+  return { normalizedPhone, data };
+}
+
+// Optional auth middleware for API routes
+function requireAuth(req, res, next) {
+  if (!BOT_ACCESS_TOKEN) return next();
+  const token = req.headers['x-bot-token'] || '';
+  if (token !== BOT_ACCESS_TOKEN) {
+    log('WARN', 'Unauthorized access attempt to API', { ip: req.ip, path: req.path });
+    return res.status(401).json({ error: 'Invalid or missing access token' });
+  }
+  next();
+}
+
+// In-memory job queue state
+const queue = [];
+const history = []; // Keep last 200 processed items
+let isProcessing = false;
+let lastSentAt = 0;
+
+function pushHistory(item) {
+  history.unshift(item);
+  if (history.length > 200) history.pop();
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function processQueue() {
+  if (isProcessing) return;
+  isProcessing = true;
+
+  log('INFO', 'Queue processor started', { queued: queue.length, rateLimitMs: RATE_LIMIT_MS });
+
+  while (queue.length > 0) {
+    const job = queue.shift();
+
+    // Enforce strict 1 request per RATE_LIMIT_MS (minimum 5000ms)
+    const elapsed = Date.now() - lastSentAt;
+    if (lastSentAt > 0 && elapsed < RATE_LIMIT_MS) {
+      const waitMs = RATE_LIMIT_MS - elapsed;
+      log('INFO', `Rate limit active: waiting ${waitMs}ms before next STK push`, {
+        nextAttemptId: job.attemptId,
+        phone: job.phone,
+        remainingInQueue: queue.length + 1,
+      });
+      await sleep(waitMs);
+    }
+
+    job.status = 'sending';
+    job.startedAt = new Date().toISOString();
+    log('INFO', 'Sending STK push request', {
+      attemptId: job.attemptId,
+      phone: job.phone,
+      amount: job.amount,
+      reference: job.reference,
+      remainingInQueue: queue.length,
+    });
+
+    try {
+      lastSentAt = Date.now();
+      const { normalizedPhone, data } = await sendStkPush(job);
+      job.phone = normalizedPhone;
+      job.status = 'sent';
+      job.completedAt = new Date().toISOString();
+      job.response = data;
+
+      log('INFO', 'STK push sent successfully', {
+        attemptId: job.attemptId,
+        phone: job.phone,
+        paymentId: data?.paymentId || null,
+        providerStatus: data?.status || null,
+        message: data?.message || null,
+      });
+    } catch (err) {
+      const httpStatus = err.response?.status || null;
+      const providerError = err.response?.data || null;
+      job.status = 'failed';
+      job.completedAt = new Date().toISOString();
+      job.error = providerError?.message || providerError?.error || err.message;
+      job.httpStatus = httpStatus;
+
+      log('ERROR', 'STK push failed', {
+        attemptId: job.attemptId,
+        phone: job.phone,
+        amount: job.amount,
+        httpStatus,
+        error: err.message,
+        providerError,
+      });
+    }
+
+    pushHistory(job);
+  }
+
+  isProcessing = false;
+  log('INFO', 'Queue empty. Processor idle.');
+}
+
+// Health check endpoint for Render
+app.get('/health', (req, res) => {
+  res.json({
+    ok: true,
+    configured: Boolean(PUBLIC_KEY && SECRET_KEY),
+    rateLimitMs: RATE_LIMIT_MS,
+    queueLength: queue.length,
+    isProcessing,
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Enqueue one or more phone numbers
+app.post('/api/queue', requireAuth, (req, res) => {
+  const { phones, amount, reference, description } = req.body || {};
+
+  if (!Array.isArray(phones) || phones.length === 0) {
+    return res.status(400).json({ error: 'Provide at least one phone number.' });
+  }
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+    return res.status(400).json({ error: 'Amount must be a positive number.' });
+  }
+
+  const accepted = [];
+  const rejected = [];
+
+  for (const raw of phones) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    try {
+      const normalized = normalizeKenyanPhone(trimmed);
+      const job = {
+        attemptId: crypto.randomUUID(),
+        phone: normalized,
+        amount: numericAmount,
+        reference: reference || `ORD-${Date.now()}`,
+        description: description || 'Payment request',
+        status: 'queued',
+        queuedAt: new Date().toISOString(),
+      };
+      queue.push(job);
+      accepted.push(job);
+    } catch (err) {
+      rejected.push({ input: trimmed, reason: err.message });
+    }
+  }
+
+  log('INFO', 'Batch enqueued', {
+    acceptedCount: accepted.length,
+    rejectedCount: rejected.length,
+    totalQueueLength: queue.length,
+    amount: numericAmount,
+    reference: reference || null,
+  });
+
+  if (rejected.length > 0) {
+    log('WARN', 'Some phone numbers were rejected during validation', { rejected });
+  }
+
+  // Kick off background worker (non-blocking)
+  if (accepted.length > 0) {
+    processQueue().catch((err) => {
+      log('ERROR', 'Unhandled queue processor error', { error: err.message, stack: err.stack });
+    });
+  }
+
+  res.status(202).json({
+    acceptedCount: accepted.length,
+    rejected,
+    queueLength: queue.length,
+    rateLimitMs: RATE_LIMIT_MS,
+  });
+});
+
+// Get live status of queue and recent history
+app.get('/api/status', requireAuth, (req, res) => {
+  res.json({
+    rateLimitMs: RATE_LIMIT_MS,
+    isProcessing,
+    queueLength: queue.length,
+    queue,
+    history: history.slice(0, 50),
+    configured: Boolean(PUBLIC_KEY && SECRET_KEY),
+  });
+});
+
+// Clear queued (not yet sent) items
+app.post('/api/queue/clear', requireAuth, (req, res) => {
+  const cleared = queue.length;
+  queue.length = 0;
+  log('INFO', 'Queue cleared manually', { clearedCount: cleared });
+  res.json({ cleared });
+});
+
+app.listen(PORT, () => {
+  log('INFO', `STK Push Bot server started on port ${PORT}`, {
+    baseUrl: BASE_URL,
+    rateLimitMs: RATE_LIMIT_MS,
+    credentialsConfigured: Boolean(PUBLIC_KEY && SECRET_KEY),
+    authEnabled: Boolean(BOT_ACCESS_TOKEN),
+  });
+});

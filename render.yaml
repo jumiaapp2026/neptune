@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: neptune-stk-push-bot
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NEPTUNE_BASE_URL
+        value: https://api.neptunepay.co.ke
+      - key: NEPTUNE_PUBLIC_KEY
+        sync: false
+      - key: NEPTUNE_SECRET_KEY
+        sync: false
+      - key: RATE_LIMIT_MS
+        value: "5000"
+      - key: BOT_ACCESS_TOKEN
+        sync: false
