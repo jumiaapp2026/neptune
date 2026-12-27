@@ -15,7 +15,17 @@ const SECRET_KEY = process.env.NEPTUNE_SECRET_KEY;
 const BOT_ACCESS_TOKEN = process.env.BOT_ACCESS_TOKEN || '';
 const RATE_LIMIT_MS = Math.max(5000, Number(process.env.RATE_LIMIT_MS) || 5000);
 
-// Structured logger that flushes clearly to Render stdout/stderr logs
+const RANDOM_DESCRIPTIONS = [
+  'Order payment',
+  'Invoice settlement',
+  'Service checkout',
+  'Account topup',
+  'Subscription fee',
+  'Retail purchase',
+  'Booking deposit',
+  'Store order',
+];
+
 function log(level, message, meta = {}) {
   const entry = {
     ts: new Date().toISOString(),
@@ -37,6 +47,21 @@ function normalizeKenyanPhone(phone) {
   if (/^0[17]\d{8}$/.test(digits)) return '254' + digits.slice(1);
   if (/^[17]\d{8}$/.test(digits)) return '254' + digits;
   throw new Error(`Invalid Kenyan phone number: "${phone}"`);
+}
+
+function pickDescription(input, randomize = false) {
+  if (!randomize) {
+    const cleaned = String(input || '')
+      .trim()
+      .replace(/[^\w\s-]/g, '')
+      .replace(/\s+/g, ' ')
+      .slice(0, 40);
+    if (cleaned) return cleaned;
+  }
+
+  const base = RANDOM_DESCRIPTIONS[crypto.randomInt(RANDOM_DESCRIPTIONS.length)];
+  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
+  return `${base} ${suffix}`;
 }
 
 function signPayload({ timestamp, nonce, rawBody, secretKey }) {
@@ -63,7 +88,7 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
     phone: normalizedPhone,
     amount: normalizedAmount,
     reference: String(reference || 'STK-' + attemptId.slice(0, 8)),
-    description: String(description || 'Payment request'),
+    description: pickDescription(description, false),
   };
 
   const rawBody = JSON.stringify(body);
@@ -84,20 +109,25 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
   return { normalizedPhone, data };
 }
 
-// Optional auth middleware for API routes
+function tokensMatch(provided, expected) {
+  const a = Buffer.from(String(provided || ''), 'utf8');
+  const b = Buffer.from(String(expected || ''), 'utf8');
+  if (a.length === 0 || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 function requireAuth(req, res, next) {
   if (!BOT_ACCESS_TOKEN) return next();
   const token = req.headers['x-bot-token'] || '';
-  if (token !== BOT_ACCESS_TOKEN) {
+  if (!tokensMatch(token, BOT_ACCESS_TOKEN)) {
     log('WARN', 'Unauthorized access attempt to API', { ip: req.ip, path: req.path });
     return res.status(401).json({ error: 'Invalid or missing access token' });
   }
   next();
 }
 
-// In-memory job queue state
 const queue = [];
-const history = []; // Keep last 200 processed items
+const history = [];
 let isProcessing = false;
 let lastSentAt = 0;
 
@@ -119,7 +149,6 @@ async function processQueue() {
   while (queue.length > 0) {
     const job = queue.shift();
 
-    // Enforce strict 1 request per RATE_LIMIT_MS (minimum 5000ms)
     const elapsed = Date.now() - lastSentAt;
     if (lastSentAt > 0 && elapsed < RATE_LIMIT_MS) {
       const waitMs = RATE_LIMIT_MS - elapsed;
@@ -138,6 +167,7 @@ async function processQueue() {
       phone: job.phone,
       amount: job.amount,
       reference: job.reference,
+      description: job.description,
       remainingInQueue: queue.length,
     });
 
@@ -181,7 +211,14 @@ async function processQueue() {
   log('INFO', 'Queue empty. Processor idle.');
 }
 
-// Health check endpoint for Render
+app.get('/api/meta', (req, res) => {
+  res.json({
+    authRequired: Boolean(BOT_ACCESS_TOKEN),
+    configured: Boolean(PUBLIC_KEY && SECRET_KEY),
+    rateLimitMs: RATE_LIMIT_MS,
+  });
+});
+
 app.get('/health', (req, res) => {
   res.json({
     ok: true,
@@ -193,9 +230,8 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Enqueue one or more phone numbers
 app.post('/api/queue', requireAuth, (req, res) => {
-  const { phones, amount, reference, description } = req.body || {};
+  const { phones, amount, reference, description, randomizeDescription } = req.body || {};
 
   if (!Array.isArray(phones) || phones.length === 0) {
     return res.status(400).json({ error: 'Provide at least one phone number.' });
@@ -218,7 +254,7 @@ app.post('/api/queue', requireAuth, (req, res) => {
         phone: normalized,
         amount: numericAmount,
         reference: reference || `ORD-${Date.now()}`,
-        description: description || 'Payment request',
+        description: pickDescription(description, Boolean(randomizeDescription)),
         status: 'queued',
         queuedAt: new Date().toISOString(),
       };
@@ -235,13 +271,13 @@ app.post('/api/queue', requireAuth, (req, res) => {
     totalQueueLength: queue.length,
     amount: numericAmount,
     reference: reference || null,
+    randomizeDescription: Boolean(randomizeDescription),
   });
 
   if (rejected.length > 0) {
     log('WARN', 'Some phone numbers were rejected during validation', { rejected });
   }
 
-  // Kick off background worker (non-blocking)
   if (accepted.length > 0) {
     processQueue().catch((err) => {
       log('ERROR', 'Unhandled queue processor error', { error: err.message, stack: err.stack });
@@ -256,7 +292,6 @@ app.post('/api/queue', requireAuth, (req, res) => {
   });
 });
 
-// Get live status of queue and recent history
 app.get('/api/status', requireAuth, (req, res) => {
   res.json({
     rateLimitMs: RATE_LIMIT_MS,
@@ -268,7 +303,6 @@ app.get('/api/status', requireAuth, (req, res) => {
   });
 });
 
-// Clear queued (not yet sent) items
 app.post('/api/queue/clear', requireAuth, (req, res) => {
   const cleared = queue.length;
   queue.length = 0;
