@@ -47,18 +47,6 @@
     textarea { min-height: 110px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
-    .check-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 14px;
-      font-size: 0.9rem;
-      color: var(--text);
-    }
-    .check-row input[type="checkbox"] {
-      width: auto;
-      margin: 0;
-    }
     button {
       background: var(--accent);
       color: #052e16;
@@ -108,7 +96,7 @@
 <body>
   <div class="container">
     <h1>STK Push Bot</h1>
-    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). References are auto-generated as <code>DSTV********</code> (12 chars).</p>
+    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). Reference and description are random numbers.</p>
 
     <div class="card">
       <form id="stkForm">
@@ -121,18 +109,10 @@
             <input id="amount" type="number" min="1" step="1" placeholder="100" required />
           </div>
           <div>
-            <label for="description">Description</label>
-            <input id="description" type="text" placeholder="Leave blank for random description" />
+            <label for="token">Access Token (if configured on Render)</label>
+            <input id="token" type="password" placeholder="Optional" />
           </div>
         </div>
-
-        <label for="token">Access Token (if configured on Render)</label>
-        <input id="token" type="password" placeholder="Optional" />
-
-        <label class="check-row">
-          <input id="randomizeDesc" type="checkbox" checked />
-          Randomize description on every request (overrides Description field)
-        </label>
 
         <button type="submit">Queue STK Pushes</button>
         <button type="button" class="secondary" id="clearBtn">Clear Pending Queue</button>
@@ -162,7 +142,6 @@
     const queueList = document.getElementById('queueList');
     const historyList = document.getElementById('historyList');
     const tokenInput = document.getElementById('token');
-    const randomizeDescInput = document.getElementById('randomizeDesc');
     const clearBtn = document.getElementById('clearBtn');
 
     let authRequired = false;
@@ -201,14 +180,12 @@
       const rawPhones = document.getElementById('phones').value;
       const phones = rawPhones.split(/[\n,;\s]+/).map((s) => s.trim()).filter(Boolean);
       const amount = Number(document.getElementById('amount').value);
-      const description = document.getElementById('description').value.trim();
-      const randomizeDescription = randomizeDescInput.checked;
 
       try {
         const res = await fetch('/api/queue', {
           method: 'POST',
           headers: getHeaders(),
-          body: JSON.stringify({ phones, amount, description, randomizeDescription }),
+          body: JSON.stringify({ phones, amount }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -274,13 +251,13 @@
         if (!data.history.length) {
           historyList.innerHTML = '<div class="empty">No requests processed yet.</div>';
         } else {
-          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Reference</th><th>Status</th><th>Details</th></tr></thead><tbody>${
+          historyList.innerHTML = `<table><thead><tr><th>Phone</th><th>Amount</th><th>Reference</th><th>Description</th><th>Status</th><th>Details</th></tr></thead><tbody>${
             data.history.map((j) => {
               const cls = j.status === 'sent' ? 'badge-sent' : 'badge-failed';
               const detail = j.status === 'sent'
                 ? (j.response?.paymentId ? `ID: ${j.response.paymentId}` : (j.response?.message || 'Sent'))
                 : (j.error || 'Failed');
-              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.reference || '-'}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
+              return `<tr><td>${j.phone}</td><td>KES ${j.amount}</td><td>${j.reference || '-'}</td><td>${j.description || '-'}</td><td><span class="badge ${cls}">${j.status}</span></td><td>${detail}</td></tr>`;
             }).join('')
           }</tbody></table>`;
         }
