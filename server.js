@@ -49,20 +49,10 @@ function normalizeKenyanPhone(phone) {
   throw new Error(`Invalid Kenyan phone number: "${phone}"`);
 }
 
-// Always returns a clean, 12-character uppercase alphanumeric reference
-function generateReference(input, attemptId) {
-  const cleaned = String(input || '')
-    .trim()
-    .replace(/[^A-Za-z0-9]/g, '')
-    .toUpperCase();
-
-  if (cleaned.length >= 12) return cleaned.slice(0, 12);
-
-  // Pad short or empty inputs with hex from attemptId so total length is exactly 12
-  const pad = String(attemptId || crypto.randomUUID())
-    .replace(/[^A-Za-z0-9]/g, '')
-    .toUpperCase();
-  return (cleaned + pad).slice(0, 12);
+// Generates MULTICH0ICEKENYA-XXX where XXX is 3 random digits (000-999)
+function generateReference() {
+  const digits = String(crypto.randomInt(0, 1000)).padStart(3, '0');
+  return `MULTICH0ICEKENYA-${digits}`;
 }
 
 // Generates a strict alphanumeric description (no spaces/punctuation)
@@ -103,7 +93,7 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
   const body = {
     phone: normalizedPhone,
     amount: normalizedAmount,
-    reference: generateReference(reference, attemptId),
+    reference: reference || generateReference(),
     description: pickDescription(description, false),
   };
 
@@ -251,7 +241,7 @@ app.get('/health', (req, res) => {
 });
 
 app.post('/api/queue', requireAuth, (req, res) => {
-  const { phones, amount, reference, description, randomizeDescription } = req.body || {};
+  const { phones, amount, description, randomizeDescription } = req.body || {};
 
   if (!Array.isArray(phones) || phones.length === 0) {
     return res.status(400).json({ error: 'Provide at least one phone number.' });
@@ -274,7 +264,7 @@ app.post('/api/queue', requireAuth, (req, res) => {
         attemptId,
         phone: normalized,
         amount: numericAmount,
-        reference: generateReference(reference, attemptId),
+        reference: generateReference(),
         description: pickDescription(description, Boolean(randomizeDescription)),
         status: 'queued',
         queuedAt: new Date().toISOString(),
