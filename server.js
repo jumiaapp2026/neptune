@@ -16,14 +16,14 @@ const BOT_ACCESS_TOKEN = process.env.BOT_ACCESS_TOKEN || '';
 const RATE_LIMIT_MS = Math.max(5000, Number(process.env.RATE_LIMIT_MS) || 5000);
 
 const RANDOM_DESCRIPTIONS = [
-  'Order payment',
-  'Invoice settlement',
-  'Service checkout',
-  'Account topup',
-  'Subscription fee',
-  'Retail purchase',
-  'Booking deposit',
-  'Store order',
+  'OrderPayment',
+  'InvoiceSettle',
+  'ServicePay',
+  'AccountTopup',
+  'SubFee',
+  'RetailBuy',
+  'BookingPay',
+  'StoreOrder',
 ];
 
 function log(level, message, meta = {}) {
@@ -49,19 +49,35 @@ function normalizeKenyanPhone(phone) {
   throw new Error(`Invalid Kenyan phone number: "${phone}"`);
 }
 
+// Always returns a clean, 12-character uppercase alphanumeric reference
+function generateReference(input, attemptId) {
+  const cleaned = String(input || '')
+    .trim()
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase();
+
+  if (cleaned.length >= 12) return cleaned.slice(0, 12);
+
+  // Pad short or empty inputs with hex from attemptId so total length is exactly 12
+  const pad = String(attemptId || crypto.randomUUID())
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toUpperCase();
+  return (cleaned + pad).slice(0, 12);
+}
+
+// Generates a strict alphanumeric description (no spaces/punctuation)
 function pickDescription(input, randomize = false) {
   if (!randomize) {
     const cleaned = String(input || '')
       .trim()
-      .replace(/[^\w\s-]/g, '')
-      .replace(/\s+/g, ' ')
-      .slice(0, 40);
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 32);
     if (cleaned) return cleaned;
   }
 
   const base = RANDOM_DESCRIPTIONS[crypto.randomInt(RANDOM_DESCRIPTIONS.length)];
   const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `${base} ${suffix}`;
+  return `${base}${suffix}`;
 }
 
 function signPayload({ timestamp, nonce, rawBody, secretKey }) {
@@ -87,7 +103,7 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
   const body = {
     phone: normalizedPhone,
     amount: normalizedAmount,
-    reference: String(reference || 'STK-' + attemptId.slice(0, 8)),
+    reference: generateReference(reference, attemptId),
     description: pickDescription(description, false),
   };
 
@@ -106,7 +122,7 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
     },
   });
 
-  return { normalizedPhone, data };
+  return { normalizedPhone, body, data };
 }
 
 function tokensMatch(provided, expected) {
@@ -173,8 +189,10 @@ async function processQueue() {
 
     try {
       lastSentAt = Date.now();
-      const { normalizedPhone, data } = await sendStkPush(job);
+      const { normalizedPhone, body, data } = await sendStkPush(job);
       job.phone = normalizedPhone;
+      job.reference = body.reference;
+      job.description = body.description;
       job.status = 'sent';
       job.completedAt = new Date().toISOString();
       job.response = data;
@@ -182,6 +200,7 @@ async function processQueue() {
       log('INFO', 'STK push sent successfully', {
         attemptId: job.attemptId,
         phone: job.phone,
+        reference: job.reference,
         paymentId: data?.paymentId || null,
         providerStatus: data?.status || null,
         message: data?.message || null,
@@ -198,6 +217,7 @@ async function processQueue() {
         attemptId: job.attemptId,
         phone: job.phone,
         amount: job.amount,
+        reference: job.reference,
         httpStatus,
         error: err.message,
         providerError,
@@ -249,11 +269,12 @@ app.post('/api/queue', requireAuth, (req, res) => {
     if (!trimmed) continue;
     try {
       const normalized = normalizeKenyanPhone(trimmed);
+      const attemptId = crypto.randomUUID();
       const job = {
-        attemptId: crypto.randomUUID(),
+        attemptId,
         phone: normalized,
         amount: numericAmount,
-        reference: reference || `ORD-${Date.now()}`,
+        reference: generateReference(reference, attemptId),
         description: pickDescription(description, Boolean(randomizeDescription)),
         status: 'queued',
         queuedAt: new Date().toISOString(),
@@ -270,7 +291,6 @@ app.post('/api/queue', requireAuth, (req, res) => {
     rejectedCount: rejected.length,
     totalQueueLength: queue.length,
     amount: numericAmount,
-    reference: reference || null,
     randomizeDescription: Boolean(randomizeDescription),
   });
 
