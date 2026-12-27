@@ -108,7 +108,7 @@
 <body>
   <div class="container">
     <h1>STK Push Bot</h1>
-    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). References are auto-formatted to 12 characters.</p>
+    <p class="subtitle">Rate-limited queue (1 request every 5 seconds). References are auto-generated as <code>MULTICH0ICEKENYA-***</code>.</p>
 
     <div class="card">
       <form id="stkForm">
@@ -121,21 +121,13 @@
             <input id="amount" type="number" min="1" step="1" placeholder="100" required />
           </div>
           <div>
-            <label for="reference">Reference (optional, max 12 chars)</label>
-            <input id="reference" type="text" placeholder="Leave blank to auto-generate" />
-          </div>
-        </div>
-
-        <div class="row">
-          <div>
             <label for="description">Description</label>
             <input id="description" type="text" placeholder="Leave blank for random description" />
           </div>
-          <div>
-            <label for="token">Access Token (if configured on Render)</label>
-            <input id="token" type="password" placeholder="Optional" />
-          </div>
         </div>
+
+        <label for="token">Access Token (if configured on Render)</label>
+        <input id="token" type="password" placeholder="Optional" />
 
         <label class="check-row">
           <input id="randomizeDesc" type="checkbox" checked />
@@ -209,7 +201,6 @@
       const rawPhones = document.getElementById('phones').value;
       const phones = rawPhones.split(/[\n,;\s]+/).map((s) => s.trim()).filter(Boolean);
       const amount = Number(document.getElementById('amount').value);
-      const reference = document.getElementById('reference').value.trim();
       const description = document.getElementById('description').value.trim();
       const randomizeDescription = randomizeDescInput.checked;
 
@@ -217,7 +208,7 @@
         const res = await fetch('/api/queue', {
           method: 'POST',
           headers: getHeaders(),
-          body: JSON.stringify({ phones, amount, reference, description, randomizeDescription }),
+          body: JSON.stringify({ phones, amount, description, randomizeDescription }),
         });
         const data = await res.json();
         if (!res.ok) {
