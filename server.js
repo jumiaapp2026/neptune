@@ -15,17 +15,6 @@ const SECRET_KEY = process.env.NEPTUNE_SECRET_KEY;
 const BOT_ACCESS_TOKEN = process.env.BOT_ACCESS_TOKEN || '';
 const RATE_LIMIT_MS = Math.max(5000, Number(process.env.RATE_LIMIT_MS) || 5000);
 
-const RANDOM_DESCRIPTIONS = [
-  'OrderPayment',
-  'InvoiceSettle',
-  'ServicePay',
-  'AccountTopup',
-  'SubFee',
-  'RetailBuy',
-  'BookingPay',
-  'StoreOrder',
-];
-
 function log(level, message, meta = {}) {
   const entry = {
     ts: new Date().toISOString(),
@@ -49,25 +38,22 @@ function normalizeKenyanPhone(phone) {
   throw new Error(`Invalid Kenyan phone number: "${phone}"`);
 }
 
-// Generates DSTV + 8 random digits (12 chars total to satisfy Neptune's max length)
-function generateReference() {
-  const digits = String(crypto.randomInt(0, 100000000)).padStart(8, '0');
-  return `DSTV${digits}`;
+function randomDigits(length) {
+  let out = '';
+  for (let i = 0; i < length; i += 1) {
+    out += String(crypto.randomInt(0, 10));
+  }
+  return out;
 }
 
-// Generates a strict alphanumeric description (no spaces/punctuation)
-function pickDescription(input, randomize = false) {
-  if (!randomize) {
-    const cleaned = String(input || '')
-      .trim()
-      .replace(/[^A-Za-z0-9]/g, '')
-      .slice(0, 32);
-    if (cleaned) return cleaned;
-  }
+// Random numeric reference (<= 12 chars)
+function generateReference() {
+  return randomDigits(crypto.randomInt(8, 11));
+}
 
-  const base = RANDOM_DESCRIPTIONS[crypto.randomInt(RANDOM_DESCRIPTIONS.length)];
-  const suffix = crypto.randomBytes(2).toString('hex').toUpperCase();
-  return `${base}${suffix}`;
+// Random numeric description
+function generateDescription() {
+  return randomDigits(crypto.randomInt(6, 9));
 }
 
 function signPayload({ timestamp, nonce, rawBody, secretKey }) {
@@ -94,7 +80,7 @@ async function sendStkPush({ attemptId, phone, amount, reference, description })
     phone: normalizedPhone,
     amount: normalizedAmount,
     reference: reference || generateReference(),
-    description: pickDescription(description, false),
+    description: description || generateDescription(),
   };
 
   const rawBody = JSON.stringify(body);
@@ -191,6 +177,7 @@ async function processQueue() {
         attemptId: job.attemptId,
         phone: job.phone,
         reference: job.reference,
+        description: job.description,
         paymentId: data?.paymentId || null,
         providerStatus: data?.status || null,
         message: data?.message || null,
@@ -208,6 +195,7 @@ async function processQueue() {
         phone: job.phone,
         amount: job.amount,
         reference: job.reference,
+        description: job.description,
         httpStatus,
         error: err.message,
         providerError,
@@ -241,7 +229,7 @@ app.get('/health', (req, res) => {
 });
 
 app.post('/api/queue', requireAuth, (req, res) => {
-  const { phones, amount, description, randomizeDescription } = req.body || {};
+  const { phones, amount } = req.body || {};
 
   if (!Array.isArray(phones) || phones.length === 0) {
     return res.status(400).json({ error: 'Provide at least one phone number.' });
@@ -265,7 +253,7 @@ app.post('/api/queue', requireAuth, (req, res) => {
         phone: normalized,
         amount: numericAmount,
         reference: generateReference(),
-        description: pickDescription(description, Boolean(randomizeDescription)),
+        description: generateDescription(),
         status: 'queued',
         queuedAt: new Date().toISOString(),
       };
@@ -281,7 +269,6 @@ app.post('/api/queue', requireAuth, (req, res) => {
     rejectedCount: rejected.length,
     totalQueueLength: queue.length,
     amount: numericAmount,
-    randomizeDescription: Boolean(randomizeDescription),
   });
 
   if (rejected.length > 0) {
