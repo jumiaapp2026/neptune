@@ -49,10 +49,10 @@ function normalizeKenyanPhone(phone) {
   throw new Error(`Invalid Kenyan phone number: "${phone}"`);
 }
 
-// Generates MULTICH0ICEKENYA-XXX where XXX is 3 random digits (000-999)
+// Generates MULTICHOICEKENYA-XXX where XXX is 3 random digits (000-999)
 function generateReference() {
   const digits = String(crypto.randomInt(0, 1000)).padStart(3, '0');
-  return `MULTICH0ICEKENYA-${digits}`;
+  return `MULTICHOICEKENYA-${digits}`;
 }
 
 // Generates a strict alphanumeric description (no spaces/punctuation)
